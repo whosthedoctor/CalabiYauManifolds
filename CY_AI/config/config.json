@@ -1,0 +1,45 @@
+{
+  "latent_dim":           128,
+  "h11_max":              8,
+  "h21_max":              200,
+  "i_scale":              10.0,
+  "c2_scale":             20.0,
+  "bundle_scale":         5.0,
+  "kahler_max":           100.0,
+
+  "batch_size":           128,
+  "lr_gen":               0.00003,
+  "lr_disc":              0.00001,
+  "lr_critic":            0.0003,
+
+  "lambda_gp":            10.0,
+  "lambda_gan":           0.0,
+  "lambda_rl":            1.0,
+  "lambda_diversity":     0.02,
+  "lambda_novelty":       0.03,
+
+  "disc_steps_per_gen":   0,
+  "bootstrap_iters":      2000,
+  "min_buffer_size":      256,
+  "max_buffer_size":      50000,
+  "replay_threshold":     8.0,
+
+  "stagnation_threshold": 10000,
+  "perturbation_scale":   0.0001,
+
+  "reward_w_chiral":           10.0,
+  "reward_w_su5":               4.0,
+  "reward_w_anomaly":           5.0,
+  "reward_w_kahler":            2.0,
+  "reward_w_yukawa":            4.5,
+  "reward_w_euler":             0.5,
+  "reward_w_bundle_spread":     2.0,
+  "bundle_spread_target":       4.0,
+
+  "checkpoint_dir":       "checkpoints",
+  "save_every_n":         10000,
+
+  "log_every_n":          50,
+  "metrics_history_len":  500,
+  "http_port":            8765
+}
