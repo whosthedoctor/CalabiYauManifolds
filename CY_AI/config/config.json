@@ -17,6 +17,8 @@
   "lambda_rl":            1.0,
   "lambda_diversity":     0.02,
   "lambda_novelty":       0.03,
+  "lambda_topo_diversity": 1.5,
+  "lambda_topo_novelty":   2.5,
 
   "disc_steps_per_gen":   0,
   "bootstrap_iters":      2000,
@@ -35,6 +37,7 @@
   "reward_w_euler":             0.5,
   "reward_w_bundle_spread":     2.0,
   "bundle_spread_target":       4.0,
+  "reward_w_hodge_prior":       0.5,
 
   "checkpoint_dir":       "checkpoints",
   "save_every_n":         10000,

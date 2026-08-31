@@ -22,6 +22,8 @@ void Config::fromJson(const nlohmann::json& j) {
     lambda_rl          = GET(j, lambda_rl,         1.0f);
     lambda_diversity   = GET(j, lambda_diversity,  0.03f);
     lambda_novelty     = GET(j, lambda_novelty,    0.05f);
+    lambda_topo_diversity = GET(j, lambda_topo_diversity, 1.5f);
+    lambda_topo_novelty   = GET(j, lambda_topo_novelty,   2.5f);
     disc_steps_per_gen = GET(j, disc_steps_per_gen, 3);
     bootstrap_iters    = GET(j, bootstrap_iters,  2000);
 
@@ -40,6 +42,7 @@ void Config::fromJson(const nlohmann::json& j) {
     reward_w_euler         = GET(j, reward_w_euler,          0.5f);
     reward_w_bundle_spread = GET(j, reward_w_bundle_spread,  1.5f);
     bundle_spread_target   = GET(j, bundle_spread_target,    4.0f);
+    reward_w_hodge_prior   = GET(j, reward_w_hodge_prior,    0.5f);
 
     checkpoint_dir  = GET(j, checkpoint_dir,  std::string("checkpoints"));
     save_every_n    = GET(j, save_every_n,    10000);
@@ -67,6 +70,8 @@ nlohmann::json Config::toJson() const {
         {"lambda_rl",          lambda_rl},
         {"lambda_diversity",   lambda_diversity},
         {"lambda_novelty",     lambda_novelty},
+        {"lambda_topo_diversity", lambda_topo_diversity},
+        {"lambda_topo_novelty",   lambda_topo_novelty},
         {"disc_steps_per_gen", disc_steps_per_gen},
         {"bootstrap_iters",    bootstrap_iters},
         {"min_buffer_size",    min_buffer_size},
@@ -82,6 +87,7 @@ nlohmann::json Config::toJson() const {
         {"reward_w_euler",           reward_w_euler},
         {"reward_w_bundle_spread",   reward_w_bundle_spread},
         {"bundle_spread_target",     bundle_spread_target},
+        {"reward_w_hodge_prior",     reward_w_hodge_prior},
         {"checkpoint_dir",     checkpoint_dir},
         {"save_every_n",       save_every_n},
         {"log_every_n",        log_every_n},

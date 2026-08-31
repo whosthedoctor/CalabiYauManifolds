@@ -77,13 +77,13 @@ private:
     ReplayBuffer&  replay_;
     torch::Device  device_;
 
-    void reinit();
+    void reinit();               // full rebuild: networks, optimizers, reward fn — WIPES WEIGHTS
+    void refreshLightweight();   // reward/lr/checkpoint-dir tweaks only — PRESERVES WEIGHTS
     std::tuple<float,float,float> step(int iter);
     bool maybeReloadConfig();
     void doSave(int iter);   // performs a checkpoint save
 
     // Anti-stagnation tracking
-    float no_improve_best_  = -1e9f;
     int   no_improve_count_ = 0;
 
     struct Impl;

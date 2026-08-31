@@ -38,6 +38,16 @@ torch::Tensor RewardFunction::decodeBundle(const torch::Tensor& raw) const {
 torch::Tensor RewardFunction::decodeKahler(const torch::Tensor& raw) const {
     return (raw.slice(1, sl_.kah_start, sl_.kah_end) + 1.f) * 0.5f * cfg_.kahler_max;
 }
+torch::Tensor RewardFunction::decodeTopology(const torch::Tensor& raw) const {
+    return torch::cat({decodeH11(raw), decodeH21(raw)}, 1);   // [batch,2]
+}
+torch::Tensor RewardFunction::decodeTopologyNormalized(const torch::Tensor& raw) const {
+    float h11_max = std::max(1, cfg_.h11_max);
+    float h21_max = std::max(1, cfg_.h21_max);
+    auto h11n = decodeH11(raw) / h11_max;   // ~[0,1]
+    auto h21n = decodeH21(raw) / h21_max;   // ~[0,1]
+    return torch::cat({h11n, h21n}, 1);     // [batch,2], both dims comparable scale
+}
 
 // ─── Reward components ────────────────────────────────────────────────────────
 torch::Tensor RewardFunction::chiralReward(const torch::Tensor& h11,
@@ -107,11 +117,15 @@ torch::Tensor RewardFunction::bundleSpreadReward(const torch::Tensor& bundle) co
     return reward.unsqueeze(-1);
 }
 
-torch::Tensor RewardFunction::hodgeDiversity(const torch::Tensor& h11) const {
+torch::Tensor RewardFunction::hodgeCentralityPrior(const torch::Tensor& h11) const {
+    // Per-sample prior only — deliberately has no access to other samples in
+    // the batch, so it cannot reward/penalize population diversity. It just
+    // keeps h11 away from the [1, h11_max] boundaries. See TrainingLoop::step
+    // for the actual anti-monoculture mechanism (loss_topo_div/loss_topo_nov).
     float center = cfg_.h11_max * 0.5f;
     float sigma  = cfg_.h11_max * 0.3f;
     auto  z      = (h11 - center) / sigma;
-    return 0.5f * torch::exp(-0.5f * z.pow(2));
+    return cfg_.reward_w_hodge_prior * torch::exp(-0.5f * z.pow(2));
 }
 
 // ─── Main batch reward ────────────────────────────────────────────────────────
@@ -130,7 +144,7 @@ torch::Tensor RewardFunction::computeBatch(const torch::Tensor& manifolds) const
     auto r_yukawa  = yukawaReward(I_flat, bundle);
     auto r_euler   = eulerReward(h11, h21);
     auto r_bundle  = bundleSpreadReward(bundle);
-    auto r_hodge   = hodgeDiversity(h11);
+    auto r_hodge   = hodgeCentralityPrior(h11);
 
     auto total = (r_chiral + r_su5 + r_anomaly + r_kahler + r_yukawa
                 + r_euler + r_bundle + r_hodge).squeeze(-1);
@@ -217,7 +231,9 @@ CYManifold RewardFunction::decode(const torch::Tensor& row_1d, int64_t iter) con
     m.r_euler   = cpu_rf.eulerReward(
                       torch::tensor({{h11_f}}), torch::tensor({{h21_f}})).item<float>();
     m.r_bundle_spread   = cpu_rf.bundleSpreadReward(bundle).item<float>();
-    m.r_hodge_diversity = cpu_rf.hodgeDiversity(torch::tensor({{h11_f}})).item<float>();
+    // Field name r_hodge_diversity kept for JSON/frontend compatibility, but
+    // this is the centrality prior, not a measure of population diversity.
+    m.r_hodge_diversity = cpu_rf.hodgeCentralityPrior(torch::tensor({{h11_f}})).item<float>();
 
     m.reward = m.r_chiral + m.r_su5 + m.r_anomaly + m.r_kahler
              + m.r_yukawa + m.r_euler + m.r_bundle_spread + m.r_hodge_diversity;

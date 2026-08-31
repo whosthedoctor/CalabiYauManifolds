@@ -6,9 +6,9 @@ const PARAM_GROUPS = [
   {
     title: 'Manifold Geometry',
     params: [
-      { key: 'latent_dim',    label: 'Latent dimension',         type: 'int',   min: 16,   max: 1024, step: 16,    tip: 'Size of the Generator input noise vector.' },
-      { key: 'h11_max',       label: 'h¹¹ max',                 type: 'int',   min: 2,    max: 20,   step: 1,     tip: 'Maximum h^{1,1} Hodge number the generator can produce.' },
-      { key: 'h21_max',       label: 'h²¹ max',                 type: 'int',   min: 0,    max: 491,  step: 1,     tip: 'Maximum h^{2,1} Hodge number.' },
+      { key: 'latent_dim',    label: 'Latent dimension',         type: 'int',   min: 16,   max: 1024, step: 16,    tip: 'Size of the Generator input noise vector. Changing this resets ALL weights and optimizer state (same caveat as h¹¹/h²¹ max).' },
+      { key: 'h11_max',       label: 'h¹¹ max',                 type: 'int',   min: 2,    max: 20,   step: 1,     tip: 'Maximum h^{1,1} Hodge number the generator can produce. Changing this resizes the network output layer, which resets ALL weights and optimizer state to fresh init (checkpoint on disk stays for the old shape and won\u2019t auto-load). Every other setting on this page now applies live without a reset.' },
+      { key: 'h21_max',       label: 'h²¹ max',                 type: 'int',   min: 0,    max: 491,  step: 1,     tip: 'Maximum h^{2,1} Hodge number. Same weight-reset caveat as h¹¹ max.' },
       { key: 'i_scale',       label: 'Intersection scale',       type: 'float', min: 0.1,  max: 100,  step: 0.5,   tip: 'Multiplicative scale applied to the generator intersection number outputs.' },
       { key: 'bundle_scale',  label: 'Bundle scale',             type: 'float', min: 0.1,  max: 50,   step: 0.5,   tip: 'Scale of the 5 line-bundle integer outputs.' },
       { key: 'kahler_max',    label: 'Kähler modulus max',       type: 'float', min: 1,    max: 1000, step: 10,    tip: 'Maximum value of the Kähler moduli t^a.' },
@@ -45,6 +45,21 @@ const PARAM_GROUPS = [
         tip: 'Pushes bundle integers away from the degenerate B=0 trap, where SU(5)/anomaly are trivially satisfied but Yukawa is stuck at zero. Raise this if Yukawa reward stays near 0 in the breakdown panel.' },
       { key: 'bundle_spread_target', label: 'bundle spread target', type: 'float', min: 0.5, max: 50, step: 0.5,
         tip: 'Target mean-squared bundle magnitude. Higher values push bundle integers further from zero before the reward saturates.' },
+    ]
+  },
+  {
+    title: 'Diversity / Anti-Monoculture',
+    params: [
+      { key: 'lambda_diversity', label: 'λ diversity (full vector)', type: 'float', min: 0, max: 1, step: 0.01,
+        tip: 'Batch-variance pressure over the ENTIRE raw output (~178 dims). Weak on its own for topology, since h11/h21 are only 2 of those dims — see the topology-scoped pair below.' },
+      { key: 'lambda_novelty', label: 'λ novelty (full vector)', type: 'float', min: 0, max: 1, step: 0.01,
+        tip: 'Distance-to-replay-buffer pressure over the full raw output.' },
+      { key: 'lambda_topo_diversity', label: 'λ topology diversity', type: 'float', min: 0, max: 10, step: 0.1,
+        tip: 'Batch-variance pressure on (h11,h21) ONLY, each normalized to ~[0,1] by its own max first (so h21\u2019s much larger raw range can\u2019t drown out h11). This is what actually stops the generator from collapsing onto a single Calabi-Yau topology while still varying bundle data underneath it. Raise this if the Hodge scatter plot shows one dot despite many SM candidates.' },
+      { key: 'lambda_topo_novelty', label: 'λ topology novelty', type: 'float', min: 0, max: 10, step: 0.1,
+        tip: 'Distance-to-replay-buffer pressure on (h11,h21) ONLY, normalized the same way as topology diversity above.' },
+      { key: 'reward_w_hodge_prior', label: 'w hodge centrality prior', type: 'float', min: 0, max: 5, step: 0.1,
+        tip: 'Per-sample prior nudging h11 toward h11_max/2, away from the range edges. NOT a diversity mechanism by itself — pairs with the topology-diversity terms above, doesn\u2019t replace them.' },
     ]
   },
   {

@@ -97,14 +97,81 @@ void TrainingLoop::reinit() {
 // ─────────────────────────────────────────────────────────────────────────────
 bool TrainingLoop::maybeReloadConfig() {
     if (!state_.config_dirty.load()) return false;
+
+    Config new_cfg;
     {
         std::lock_guard<std::mutex> lk(state_.config_mutex);
-        cfg_ = state_.pending_config;
+        new_cfg = state_.pending_config;
         state_.config_dirty.store(false);
     }
-    LOG_INFO("Config updated — reinitialising networks...");
-    reinit();
+
+    // output_dim depends on h11_max/h21_max; latent_dim sizes the gen/critic
+    // input. Only these actually require fresh (incompatibly-shaped) networks.
+    // Every OTHER field (reward weights, lambda_*, learning rates, disc_steps_
+    // per_gen, checkpoint_dir, ...) used to trigger the same full reinit(),
+    // silently discarding all un-checkpointed training progress for something
+    // as small as a reward-weight tweak. That's fixed below.
+    bool arch_changed = (new_cfg.h11_max    != cfg_.h11_max) ||
+                         (new_cfg.h21_max    != cfg_.h21_max) ||
+                         (new_cfg.latent_dim != cfg_.latent_dim);
+
+    cfg_ = new_cfg;
+
+    if (arch_changed) {
+        LOG_WARN("h11_max/h21_max/latent_dim changed (", cfg_.h11_max, "/",
+                 cfg_.h21_max, "/", cfg_.latent_dim, ") — this changes the "
+                 "network's output shape. Reinitialising ALL weights and "
+                 "optimizer state from scratch; any checkpoint on disk was "
+                 "saved for the OLD shape and will NOT be reloaded "
+                 "automatically. If you want to keep it, change checkpoint_dir "
+                 "before doing this on a live run so you don't overwrite it.");
+        reinit();
+    } else {
+        LOG_INFO("Config updated (no architecture change) — refreshing reward "
+                 "function / learning rates in place; network weights and "
+                 "optimizer momentum are preserved.");
+        refreshLightweight();
+    }
     return true;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Apply a config change that does NOT alter network shape, without touching
+// existing weights or Adam moment buffers. Resetting those on every minor
+// config tweak reintroduces exactly the cold-start problem this project
+// already solved once for checkpoint loads (see run()'s optimizer-state
+// loading comment) — so we deliberately avoid it here too.
+// ─────────────────────────────────────────────────────────────────────────────
+void TrainingLoop::refreshLightweight() {
+    auto& I = *impl_;
+    I.cfg = cfg_;
+
+    // RewardFunction is stateless beyond a few small index tensors — always
+    // cheap and safe to rebuild, so reward_w_*, lambda_gan, lambda_topo_*,
+    // disc_steps_per_gen etc. take effect on the very next step().
+    I.reward_fn = std::make_unique<RewardFunction>(cfg_, device_);
+
+    auto setLr = [](torch::optim::Adam& opt, float lr) {
+        for (auto& group : opt.param_groups())
+            static_cast<torch::optim::AdamOptions&>(group.options()).lr(lr);
+    };
+    setLr(*I.opt_gen,    cfg_.lr_gen);
+    setLr(*I.opt_disc,   cfg_.lr_disc);
+    setLr(*I.opt_critic, cfg_.lr_critic);
+
+    if (cfg_.checkpoint_dir != I.ckpt->dir()) {
+        I.ckpt = std::make_unique<CheckpointManager>(cfg_.checkpoint_dir);
+        std::lock_guard<std::mutex> lk(state_.ckpt_mutex);
+        state_.checkpoint_dir    = cfg_.checkpoint_dir;
+        state_.checkpoint_exists = I.ckpt->exists();
+    }
+
+    LOG_INFO("Live config refresh applied. lr_gen=", cfg_.lr_gen,
+             " lr_disc=", cfg_.lr_disc, " lr_critic=", cfg_.lr_critic,
+             " lambda_gan=", cfg_.lambda_gan,
+             " disc_steps_per_gen=", cfg_.disc_steps_per_gen,
+             " lambda_topo_diversity=", cfg_.lambda_topo_diversity,
+             " lambda_topo_novelty=", cfg_.lambda_topo_novelty);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -209,13 +276,44 @@ std::tuple<float,float,float> TrainingLoop::step(int iter) {
         loss_nov   = -cfg_.lambda_novelty * min_d.mean();
     }
 
+    // ── Topology-specific diversity pressure ─────────────────────────────────
+    // loss_div/loss_nov above act on the FULL raw output vector (~178 dims for
+    // h11_max=8), of which (h11,h21) are only 2. The generator can satisfy
+    // that pressure almost entirely through the much higher-dimensional
+    // bundle/moduli/intersection-number space — producing many distinct SM
+    // candidates while quietly collapsing onto a single (h11,h21) topology.
+    // Score topology diversity/novelty explicitly so that collapse actually
+    // costs the generator something.
+    //
+    // Uses decodeTopologyNormalized (NOT decodeTopology): h11 lives in
+    // ~[1,h11_max] and h21 in ~[0,h21_max], and h21_max can be >20x h11_max
+    // (e.g. 200 vs 8 in this config). Combining raw-scale values into one
+    // variance/distance number lets h21 dominate almost entirely, leaving
+    // h11 — the dimension actually observed collapsing — with negligible
+    // gradient signal. Normalizing each to ~[0,1] first fixes that.
+    auto topo     = I.reward_fn->decodeTopologyNormalized(manifolds);      // [B,2], ~[0,1] each
+    auto topo_var = (topo - topo.mean(0, true)).pow(2).mean();
+    auto loss_topo_div = -cfg_.lambda_topo_diversity * topo_var;
+
+    torch::Tensor loss_topo_nov = torch::zeros({1}, device_);
+    if (replay_.size() >= 16) {
+        int n_buf     = std::min(64, replay_.size());
+        auto buf      = replay_.sample(n_buf, device_).detach();
+        auto buf_topo = I.reward_fn->decodeTopologyNormalized(buf);        // [n_buf,2]
+        auto diffs    = topo.unsqueeze(1) - buf_topo.unsqueeze(0);     // [B,n_buf,2]
+        auto sq_d     = diffs.pow(2).sum(-1);
+        auto min_d    = std::get<0>(sq_d.min(1));
+        loss_topo_nov = -cfg_.lambda_topo_novelty * min_d.mean();
+    }
+
     torch::Tensor loss_gan = torch::zeros({1}, device_);
     if (phase2 && cfg_.lambda_gan > 0.0f) {
         auto d_fake_g = I.disc->forward(manifolds);
         loss_gan = -d_fake_g.mean() * cfg_.lambda_gan;
     }
 
-    auto loss_g = loss_rl + loss_div + loss_nov + loss_gan;
+    auto loss_g = loss_rl + loss_div + loss_nov + loss_gan
+                + loss_topo_div + loss_topo_nov;
     I.opt_gen->zero_grad();
     loss_g.backward();
     torch::nn::utils::clip_grad_norm_(I.gen->parameters(), 1.0);
@@ -266,7 +364,6 @@ void TrainingLoop::run() {
             state_.iteration.store(loaded_iter);
             state_.best_reward.store(loaded_reward);
             state_.n_sm_candidates.store(loaded_sm);
-            no_improve_best_ = loaded_reward;
 
             // ── Load optimizer states ─────────────────────────────────────────
             // This is the critical step that prevents the Adam cold-start
@@ -319,11 +416,19 @@ void TrainingLoop::run() {
         state_.phase.store(new_phase);
 
         float cur_best = state_.best_reward.load();
-        if (rw > cur_best) state_.best_reward.store(rw);
+        bool  new_record = rw > cur_best;
+        if (new_record) state_.best_reward.store(rw);
 
         // ── Anti-stagnation ───────────────────────────────────────────────────
-        if (rw > no_improve_best_ + 0.01f) {
-            no_improve_best_  = rw;
+        // Track against the TRUE all-time-best (state_.best_reward), which only
+        // moves on a genuine new record. Previously this compared against the
+        // raw per-batch `rw` with a 0.01 margin — but `rw` is rewards.mean()
+        // over the whole batch, the same noisy value plotted in "Mean Reward
+        // Per Batch" (a ~3-point-wide band). Random noise routinely exceeded
+        // that 0.01 margin, resetting no_improve_count_ almost every iteration,
+        // so the perturbation below could go hundreds of thousands of
+        // iterations without ever firing despite a genuine plateau.
+        if (new_record) {
             no_improve_count_ = 0;
         } else {
             ++no_improve_count_;
